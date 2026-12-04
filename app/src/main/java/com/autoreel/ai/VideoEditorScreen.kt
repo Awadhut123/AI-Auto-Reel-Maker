@@ -1,7 +1,6 @@
 
 package com.autoreel.ai
 
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
@@ -15,6 +14,15 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Effect
 import androidx.media3.common.util.UnstableApi
 import java.io.File
+import android.media.MediaMetadataRetriever
+import android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -24,26 +32,40 @@ fun VideoEditorScreen(
 ) {
     val context = LocalContext.current
 
-    val durationMs = remember(videoFile) {
+    var durationMs by remember(videoFile) {
+    mutableLongStateOf(-1L)
+}
+
+LaunchedEffect(videoFile) {
+    durationMs = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+
         try {
-            val retriever = MediaMetadataRetriever()
             retriever.setDataSource(videoFile.absolutePath)
 
-            val duration = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_DURATION
+            retriever.extractMetadata(
+                METADATA_KEY_DURATION
             )?.toLongOrNull() ?: 0L
 
-            retriever.release()
-            duration
         } catch (e: Exception) {
             0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
+}
+   if (durationMs < 0L) {
+    Text("Reading video duration...")
+    return
+}
 
-    if (durationMs <= 0L) {
-        Text("Unable to read video duration.")
-        return
-    }
+if (durationMs == 0L) {
+    Text("Unable to read video duration.")
+    return
+}
 
     val durationSeconds = durationMs / 1000f
     val canTrim = durationMs >= 2000L
@@ -245,6 +267,7 @@ fun VideoEditorScreen(
 
                     effects.addAll(
                         VideoEffects.createColorEffects(
+                        
                             brightness = brightness,
                             contrast = contrast,
                             saturation = saturation

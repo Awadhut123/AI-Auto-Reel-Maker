@@ -19,6 +19,10 @@ import androidx.media3.transformer.Transformer
 @UnstableApi
 object VideoEditor {
 
+    // Keep Transformer reference during export.
+    private var activeTransformer: Transformer? = null
+
+    @Synchronized
     fun createEditedMediaItem(
         videoUri: Uri,
         startTimeMs: Long = 0L,
@@ -75,6 +79,7 @@ object VideoEditor {
             .build()
     }
 
+    @Synchronized
     fun exportVideo(
         context: Context,
         editedMediaItem: EditedMediaItem,
@@ -83,34 +88,50 @@ object VideoEditor {
         onExportError: (String) -> Unit
     ) {
 
-        if (outputFile.exists()) {
-            outputFile.delete()
-        }
-
-        val listener = object : Transformer.Listener {
-
-            override fun onCompleted(
-                composition: Composition,
-                exportResult: ExportResult
-            ) {
-                onCompleted(outputFile)
-            }
-
-            override fun onError(
-                composition: Composition,
-                exportResult: ExportResult,
-                exportException: ExportException
-            ) {
-                outputFile.delete()
-
-                onExportError(
-                    exportException.message
-                        ?: "Video export failed"
-                )
-            }
+        if (activeTransformer != null) {
+            onExportError("Another video export is already running.")
+            return
         }
 
         try {
+
+            outputFile.parentFile?.mkdirs()
+
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+
+            val listener = object : Transformer.Listener {
+
+                override fun onCompleted(
+                    composition: Composition,
+                    exportResult: ExportResult
+                ) {
+                    synchronized(this@VideoEditor) {
+                        activeTransformer = null
+                    }
+
+                    onCompleted(outputFile)
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    synchronized(this@VideoEditor) {
+                        activeTransformer = null
+                    }
+
+                    outputFile.delete()
+
+                    onExportError(
+                        exportException.message
+                            ?: "Video export failed"
+                    )
+                }
+            }
+
             val transformer = Transformer.Builder(
                 context.applicationContext
             )
@@ -119,12 +140,17 @@ object VideoEditor {
                 .addListener(listener)
                 .build()
 
+            activeTransformer = transformer
+
             transformer.start(
                 editedMediaItem,
                 outputFile.absolutePath
             )
 
         } catch (e: Exception) {
+
+            activeTransformer = null
+
             outputFile.delete()
 
             onExportError(

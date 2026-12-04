@@ -366,12 +366,18 @@ fun AutoReelHomeScreen() {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DarkBackground)
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-    ) {
+    modifier = Modifier
+        .fillMaxSize()
+        .background(DarkBackground)
+        .then(
+            if (showVideoEditor && importedVideoFile != null) {
+                Modifier
+            } else {
+                Modifier.verticalScroll(rememberScrollState())
+            }
+        )
+        .padding(20.dp)
+) {
 
         if (showVideoEditor && importedVideoFile != null) {
 
