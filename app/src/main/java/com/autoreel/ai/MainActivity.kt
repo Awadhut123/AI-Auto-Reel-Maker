@@ -225,20 +225,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Purple,
-                    background = DarkBackground,
-                    surface = CardBackground,
-                    onPrimary = Color.White,
-                    onBackground = Color.White,
-                    onSurface = Color.White
-                )
-            ) {
-                AutoReelHomeScreen()
-            }
+      setContent {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Purple,
+            onPrimary = Color.White,
+            background = DarkBackground,
+            onBackground = Color.White,
+            surface = CardBackground,
+            onSurface = Color.White,
+            secondary = LightPurple,
+            onSecondary = Color.White
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = DarkBackground,
+            contentColor = Color.White
+        ) {
+            AutoReelHomeScreen()
         }
+    }
+      }
     }
 }
 
@@ -258,6 +266,10 @@ fun AutoReelHomeScreen() {
 
     var importedVideoFile by remember {
         mutableStateOf<File?>(null)
+    }
+
+    var isVideoExported by remember {
+    mutableStateOf(false)
     }
 
     var showVideoOptions by remember {
@@ -281,6 +293,7 @@ fun AutoReelHomeScreen() {
             importedVideoFile = null
             selectedVideoUri = null
             showVideoEditor = false
+          isVideoExported = false
 
             val file = importVideoToCache(
                 context,
@@ -405,12 +418,12 @@ fun AutoReelHomeScreen() {
                     importedVideoFile = exportedFile
                     selectedVideoUri = Uri.fromFile(exportedFile)
                     showVideoEditor = false
+                  isVideoExported = true
 
-                    Toast.makeText(
-                        context,
-                        "Export completed! File is in app cache.",
-                        Toast.LENGTH_LONG
-                    ).show()
+
+                  
+
+                    
                 }
             )
 
@@ -610,6 +623,17 @@ fun AutoReelHomeScreen() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Choose Another Video")
+                        }
+                      if (
+    isVideoExported &&
+    importedVideoFile != null &&
+    importedVideoFile!!.exists()
+) {
+    Spacer(modifier = Modifier.height(10.dp))
+
+    VideoShareButton(
+        videoFile = importedVideoFile!!
+    )
                         }
                     }
                 }
@@ -839,5 +863,6 @@ fun TemplateCard(
                 fontWeight = FontWeight.SemiBold
             )
         }
+
     }
 }

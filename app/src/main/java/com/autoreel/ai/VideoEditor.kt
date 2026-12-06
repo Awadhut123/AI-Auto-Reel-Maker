@@ -3,75 +3,83 @@ package com.autoreel.ai
 
 import android.content.Context
 import android.net.Uri
-import java.io.File
+import android.os.Handler
+import android.os.Looper
 
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 
+import kotlinx.coroutines.CancellationException
+
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
 @UnstableApi
 object VideoEditor {
 
-    // Keep Transformer reference during export.
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var activeTransformer: Transformer? = null
 
-    @Synchronized
+    private var exportInProgress = false
+
+    /**
+     * Creates an EditedMediaItem with trimming and effects.
+     */
     fun createEditedMediaItem(
         videoUri: Uri,
-        startTimeMs: Long = 0L,
-        endTimeMs: Long? = null,
-        quality: VideoExportQuality = VideoExportQuality.HD_720P,
-        videoEffects: List<Effect> = VideoEffects.createEffects()
+        startTimeMs: Long,
+        endTimeMs: Long?,
+        quality: VideoExportQuality,
+        videoEffects: List<androidx.media3.common.Effect>
     ): EditedMediaItem {
 
         require(startTimeMs >= 0L) {
-            "Start time cannot be negative"
+            "Start time cannot be negative."
         }
 
         if (endTimeMs != null) {
             require(endTimeMs > startTimeMs) {
-                "End time must be greater than start time"
+                "End time must be greater than start time."
             }
         }
 
-        val mediaItemBuilder = MediaItem.Builder()
+        val clippingConfiguration =
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startTimeMs)
+                .apply {
+                    if (endTimeMs != null) {
+                        setEndPositionMs(endTimeMs)
+                    }
+                }
+                .build()
+
+        val mediaItem = MediaItem.Builder()
             .setUri(videoUri)
-
-        if (endTimeMs != null) {
-            mediaItemBuilder.setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startTimeMs)
-                    .setEndPositionMs(endTimeMs)
-                    .build()
+            .setClippingConfiguration(
+                clippingConfiguration
             )
-        } else if (startTimeMs > 0L) {
-            mediaItemBuilder.setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startTimeMs)
-                    .build()
+            .build()
+
+        val resolutionEffect =
+            VideoExportSettings.createResolutionEffect(
+                quality
             )
-        }
 
-        val mediaItem = mediaItemBuilder.build()
-
-        val allVideoEffects = mutableListOf<Effect>()
-
-        allVideoEffects.addAll(videoEffects)
-
-        allVideoEffects.add(
-            VideoExportSettings.createResolutionEffect(quality)
-        )
+        val finalEffects =
+            buildList {
+                addAll(videoEffects)
+                add(resolutionEffect)
+            }
 
         val effects = Effects(
             emptyList(),
-            allVideoEffects
+            finalEffects
         )
 
         return EditedMediaItem.Builder(mediaItem)
@@ -79,83 +87,161 @@ object VideoEditor {
             .build()
     }
 
-    @Synchronized
+    /**
+     * Exports the edited video.
+     * Only one export is allowed at a time.
+     */
     fun exportVideo(
         context: Context,
         editedMediaItem: EditedMediaItem,
         outputFile: File,
         onCompleted: (File) -> Unit,
-        onExportError: (String) -> Unit
+        onExportError: (String) -> Unit,
+        backgroundMusicUri: Uri? = null,
+        musicVolume: Float = 1f
     ) {
 
-        if (activeTransformer != null) {
-            onExportError("Another video export is already running.")
-            return
-        }
+        mainHandler.post {
 
-        try {
-
-            outputFile.parentFile?.mkdirs()
-
-            if (outputFile.exists()) {
-                outputFile.delete()
+            if (exportInProgress) {
+                onExportError(
+                    "Another video export is already running."
+                )
+                return@post
             }
 
-            val listener = object : Transformer.Listener {
+            exportInProgress = true
 
-                override fun onCompleted(
-                    composition: Composition,
-                    exportResult: ExportResult
-                ) {
-                    synchronized(this@VideoEditor) {
-                        activeTransformer = null
-                    }
+            var transformer: Transformer? = null
 
-                    onCompleted(outputFile)
+            val callbackDelivered = AtomicBoolean(false)
+
+            fun finishWithError(message: String) {
+
+                if (!callbackDelivered.compareAndSet(false, true)) {
+                    return
                 }
 
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    synchronized(this@VideoEditor) {
-                        activeTransformer = null
+                exportInProgress = false
+
+                if (activeTransformer === transformer) {
+                    activeTransformer = null
+                }
+
+                outputFile.delete()
+
+                onExportError(message)
+            }
+
+            try {
+
+                val parent = outputFile.parentFile
+
+                if (parent != null && !parent.exists()) {
+                    if (!parent.mkdirs()) {
+                        throw IllegalStateException(
+                            "Unable to create export directory."
+                        )
                     }
+                }
 
-                    outputFile.delete()
-
-                    onExportError(
-                        exportException.message
-                            ?: "Video export failed"
+                if (outputFile.exists() && !outputFile.delete()) {
+                    throw IllegalStateException(
+                        "Unable to replace existing output file."
                     )
                 }
+
+                val finalEditedItem =
+                    if (backgroundMusicUri != null) {
+
+                        VideoMusicComposition.createComposition(
+                            editedVideoItem = editedMediaItem,
+                            musicUri = backgroundMusicUri,
+                            musicVolume = musicVolume.coerceIn(0f, 1f)
+                        )
+
+                    } else {
+                        null
+                    }
+
+                val builder =
+                    Transformer.Builder(context.applicationContext)
+
+                val currentTransformer =
+                    builder.addListener(
+                        object : Transformer.Listener {
+
+                            override fun onCompleted(
+                                composition: androidx.media3.transformer.Composition,
+                                exportResult: ExportResult
+                            ) {
+
+                                if (!callbackDelivered.compareAndSet(false, true)) {
+                                    return
+                                }
+
+                                exportInProgress = false
+
+                                if (activeTransformer === transformer) {
+                                    activeTransformer = null
+                                }
+
+                                if (
+                                    !outputFile.exists() ||
+                                    outputFile.length() <= 0L
+                                ) {
+
+                                    outputFile.delete()
+
+                                    onExportError(
+                                        "Export finished but output file is empty."
+                                    )
+
+                                } else {
+
+                                    onCompleted(outputFile)
+                                }
+                            }
+
+                            override fun onError(
+                                composition: androidx.media3.transformer.Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException
+                            ) {
+
+                                finishWithError(
+                                    exportException.message
+                                        ?: "Video export failed."
+                                )
+                            }
+                        }
+                    )
+                    .build()
+
+                transformer = currentTransformer
+                activeTransformer = currentTransformer
+
+                if (finalEditedItem != null) {
+
+                    currentTransformer.start(
+                        finalEditedItem,
+                        outputFile.absolutePath
+                    )
+
+                } else {
+
+                    currentTransformer.start(
+                        editedMediaItem,
+                        outputFile.absolutePath
+                    )
+                }
+
+            } catch (e: Exception) {
+
+                finishWithError(
+                    e.message ?: "Unable to start video export."
+                )
             }
-
-            val transformer = Transformer.Builder(
-                context.applicationContext
-            )
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .addListener(listener)
-                .build()
-
-            activeTransformer = transformer
-
-            transformer.start(
-                editedMediaItem,
-                outputFile.absolutePath
-            )
-
-        } catch (e: Exception) {
-
-            activeTransformer = null
-
-            outputFile.delete()
-
-            onExportError(
-                e.message ?: "Unable to start video export"
-            )
         }
     }
 }

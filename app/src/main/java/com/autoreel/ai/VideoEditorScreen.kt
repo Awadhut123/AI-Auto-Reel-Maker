@@ -1,28 +1,124 @@
 
 package com.autoreel.ai
 
+import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
+import android.media.MediaMetadataRetriever
+import android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+
 import androidx.media3.common.Effect
 import androidx.media3.common.util.UnstableApi
-import java.io.File
-import android.media.MediaMetadataRetriever
-import android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+
+import java.io.File
+import java.io.IOException
+
+private fun saveVideoToGallery(
+    context: Context,
+    sourceFile: File
+): Uri {
+
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        throw UnsupportedOperationException(
+            "Gallery saving requires Android 10 or newer."
+        )
+    }
+
+    if (!sourceFile.exists() ||
+        !sourceFile.isFile ||
+        sourceFile.length() <= 0L
+    ) {
+        throw IOException("Exported video file not found or empty.")
+    }
+
+    val resolver = context.contentResolver
+
+    val contentValues = ContentValues().apply {
+        put(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            sourceFile.name
+        )
+
+        put(
+            MediaStore.MediaColumns.MIME_TYPE,
+            "video/mp4"
+        )
+
+        put(
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            "${Environment.DIRECTORY_MOVIES}/AutoReel AI"
+        )
+
+        put(
+            MediaStore.MediaColumns.IS_PENDING,
+            1
+        )
+    }
+
+    val videoUri = resolver.insert(
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        contentValues
+    ) ?: throw IOException("Unable to create Gallery video.")
+
+    try {
+
+        val outputStream = resolver.openOutputStream(
+            videoUri,
+            "w"
+        ) ?: throw IOException("Unable to open Gallery file.")
+
+        outputStream.use { output ->
+
+            sourceFile.inputStream().use { input ->
+                input.copyTo(output)
+            }
+        }
+
+        val completedValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+
+        val updatedRows = resolver.update(
+            videoUri,
+            completedValues,
+            null,
+            null
+        )
+
+        if (updatedRows <= 0) {
+            throw IOException(
+                "Unable to complete Gallery save."
+            )
+        }
+
+        return videoUri
+
+    } catch (e: Exception) {
+
+        resolver.delete(videoUri, null, null)
+
+        throw e
+    }
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -30,45 +126,60 @@ fun VideoEditorScreen(
     videoFile: File,
     onExportCompleted: (File) -> Unit
 ) {
+
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    // VIDEO DURATION
 
     var durationMs by remember(videoFile) {
-    mutableLongStateOf(-1L)
-}
+        mutableLongStateOf(-1L)
+    }
 
-LaunchedEffect(videoFile) {
-    durationMs = withContext(Dispatchers.IO) {
-        val retriever = MediaMetadataRetriever()
+    LaunchedEffect(videoFile) {
 
-        try {
-            retriever.setDataSource(videoFile.absolutePath)
+        durationMs = withContext(Dispatchers.IO) {
 
-            retriever.extractMetadata(
-                METADATA_KEY_DURATION
-            )?.toLongOrNull() ?: 0L
+            val retriever = MediaMetadataRetriever()
 
-        } catch (e: Exception) {
-            0L
-        } finally {
             try {
-                retriever.release()
-            } catch (_: Exception) {
+
+                retriever.setDataSource(
+                    videoFile.absolutePath
+                )
+
+                retriever.extractMetadata(
+                    METADATA_KEY_DURATION
+                )?.toLongOrNull() ?: 0L
+
+            } catch (e: Exception) {
+
+                0L
+
+            } finally {
+
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
             }
         }
     }
-}
-   if (durationMs < 0L) {
-    Text("Reading video duration...")
-    return
-}
 
-if (durationMs == 0L) {
-    Text("Unable to read video duration.")
-    return
-}
+    if (durationMs < 0L) {
+        Text("Reading video duration...")
+        return
+    }
+
+    if (durationMs == 0L) {
+        Text("Unable to read video duration.")
+        return
+    }
 
     val durationSeconds = durationMs / 1000f
     val canTrim = durationMs >= 2000L
+
+    // EDITING STATES
 
     var startSeconds by remember(videoFile) {
         mutableFloatStateOf(0f)
@@ -78,28 +189,99 @@ if (durationMs == 0L) {
         mutableFloatStateOf(durationSeconds)
     }
 
-    var brightness by remember {
+    var brightness by remember(videoFile) {
         mutableFloatStateOf(0f)
     }
 
-    var contrast by remember {
+    var contrast by remember(videoFile) {
         mutableFloatStateOf(0f)
     }
 
-    var saturation by remember {
+    var saturation by remember(videoFile) {
         mutableFloatStateOf(0f)
     }
 
-    var backgroundBlur by remember {
+    var backgroundBlur by remember(videoFile) {
         mutableStateOf(false)
     }
 
-    var selectedQuality by remember {
+    var selectedQuality by remember(videoFile) {
         mutableStateOf(VideoExportQuality.HD_720P)
     }
 
-    var isExporting by remember {
+    var selectedTemplate by remember(videoFile) {
+        mutableStateOf(VideoTemplate.ORIGINAL)
+    }
+
+    var isExporting by remember(videoFile) {
         mutableStateOf(false)
+    }
+
+    // BACKGROUND MUSIC
+
+    var selectedMusicUri by remember(videoFile) {
+        mutableStateOf<Uri?>(null)
+    }
+
+    var musicVolume by remember(videoFile) {
+        mutableFloatStateOf(1f)
+    }
+
+    // AUTO HIGHLIGHTS
+
+    var isAnalyzing by remember(videoFile) {
+        mutableStateOf(false)
+    }
+
+    var highlightResults by remember(videoFile) {
+        mutableStateOf<List<HighlightClip>>(emptyList())
+    }
+
+    var highlightError by remember(videoFile) {
+        mutableStateOf<String?>(null)
+    }
+
+    val isBusy = isExporting || isAnalyzing
+
+    // TEMPLATE + COLOR EFFECTS
+
+    val colorEffects = remember(
+        selectedTemplate,
+        brightness,
+        contrast,
+        saturation
+    ) {
+
+        VideoTemplateEffects.createEffects(
+            template = selectedTemplate,
+            brightness = brightness,
+            contrast = contrast,
+            saturation = saturation
+        )
+    }
+
+    // PREVIEW EFFECTS
+
+    val previewEffects = remember(
+        colorEffects,
+        backgroundBlur
+    ) {
+
+        buildList {
+
+            add(
+                VideoEffects.createVerticalReelEffect()
+            )
+
+            addAll(colorEffects)
+
+            if (backgroundBlur) {
+                add(
+                    VideoBackgroundEffects
+                        .createPortraitBlurBackground()
+                )
+            }
+        }
     }
 
     Column(
@@ -114,13 +296,282 @@ if (durationMs == 0L) {
             style = MaterialTheme.typography.headlineSmall
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        Text("Video Duration: ${durationSeconds.toInt()} seconds")
+        Text(
+            text = "Video Duration: ${durationSeconds.toInt()} seconds"
+        )
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 16.dp)
         )
+
+        // VIDEO PREVIEW
+
+        Text(
+            text = "Video Preview",
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val startMs = (
+            startSeconds * 1000f
+        ).toLong().coerceIn(0L, durationMs)
+
+        val endMs = (
+            endSeconds * 1000f
+        ).toLong().coerceIn(
+            startMs,
+            durationMs
+        )
+
+        VideoPreviewPlayer(
+            videoUri = Uri.fromFile(videoFile),
+            startTimeMs = startMs,
+            endTimeMs = endMs,
+            videoEffects = previewEffects
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+
+        // AUTO HIGHLIGHTS
+
+        Text(
+            text = "AI Auto Highlights",
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = "Find interesting video sections automatically.",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Button(
+            onClick = {
+
+                if (isBusy) {
+                    return@Button
+                }
+
+                coroutineScope.launch {
+
+                    isAnalyzing = true
+                    highlightError = null
+                    highlightResults = emptyList()
+
+                    try {
+
+                        val results = withContext(Dispatchers.IO) {
+
+                            AutoHighlightAnalyzer.analyze(
+                                videoFile = videoFile,
+                                durationMs = durationMs,
+                                maxHighlights = 3
+                            )
+                        }
+
+                        highlightResults = results
+
+                        if (results.isEmpty()) {
+                            highlightError =
+                                "No highlights found. Try another video."
+                        }
+
+                    } catch (e: CancellationException) {
+
+                        throw e
+
+                    } catch (e: Exception) {
+
+                        highlightError =
+                            e.message ?: "Unable to analyze video."
+
+                    } finally {
+
+                        isAnalyzing = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isBusy
+        ) {
+
+            Text(
+                if (isAnalyzing) {
+                    "Analyzing Video..."
+                } else {
+                    "Find Auto Highlights"
+                }
+            )
+        }
+
+        if (isAnalyzing) {
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text(
+                text = "Please wait. Analyzing video frames on your phone.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (highlightError != null) {
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = highlightError!!,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        // HIGHLIGHT RESULTS + TIMELINE
+
+        if (highlightResults.isNotEmpty()) {
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            HighlightTimeline(
+                durationSeconds = durationSeconds,
+                highlights = highlightResults,
+                selectedStartSeconds = startSeconds,
+                selectedEndSeconds = endSeconds
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Suggested Highlights",
+                style = MaterialTheme.typography.titleSmall
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            highlightResults.forEachIndexed { index, clip ->
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+
+                    Column(
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+
+                        HighlightThumbnail(
+                            videoFile = videoFile,
+                            timeMs = clip.startMs
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = "Highlight ${index + 1}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = "Start: ${"%.1f".format(clip.startMs / 1000f)} sec"
+                        )
+
+                        Text(
+                            text = "End: ${"%.1f".format(clip.endMs / 1000f)} sec"
+                        )
+
+                        Text(
+                            text = "Visual Score: ${clip.score}/100"
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = {
+
+                                if (!isBusy) {
+
+                                    startSeconds =
+                                        (clip.startMs / 1000f)
+                                            .coerceIn(0f, durationSeconds)
+
+                                    endSeconds =
+                                        (clip.endMs / 1000f)
+                                            .coerceIn(
+                                                startSeconds,
+                                                durationSeconds
+                                            )
+                                }
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+
+                            Text("Use This Highlight")
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+
+                    if (!isBusy) {
+                        startSeconds = 0f
+                        endSeconds = durationSeconds
+                    }
+                },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+
+                Text("Show Full Video / Reset Highlight")
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Visual Score is based on brightness, contrast, color and frame changes. It does not guarantee that a clip contains the best moment.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+
+        // TEMPLATE SELECTION
+
+        VideoTemplateSelector(
+            selectedTemplate = selectedTemplate,
+            onTemplateSelected = {
+
+                if (!isBusy) {
+                    selectedTemplate = it
+                }
+            }
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+
+        // VIDEO TRIMMING
 
         Text(
             text = "Video Trimming",
@@ -129,37 +580,56 @@ if (durationMs == 0L) {
 
         if (canTrim) {
 
-            Text("Start: ${startSeconds.toInt()} sec")
+            Text(
+                text = "Start: ${startSeconds.toInt()} sec"
+            )
 
             Slider(
-                value = startSeconds,
+                value = startSeconds.coerceIn(
+                    0f,
+                    durationSeconds - 1f
+                ),
                 onValueChange = {
+
                     startSeconds = it.coerceAtMost(
                         endSeconds - 1f
                     )
                 },
-                valueRange = 0f..(durationSeconds - 1f)
+                valueRange = 0f..(durationSeconds - 1f),
+                enabled = !isBusy
             )
 
-            Text("End: ${endSeconds.toInt()} sec")
+            Text(
+                text = "End: ${endSeconds.toInt()} sec"
+            )
 
             Slider(
-                value = endSeconds,
+                value = endSeconds.coerceIn(
+                    startSeconds + 1f,
+                    durationSeconds
+                ),
                 onValueChange = {
+
                     endSeconds = it.coerceAtLeast(
                         startSeconds + 1f
                     )
                 },
-                valueRange = (startSeconds + 1f)..durationSeconds
+                valueRange = (startSeconds + 1f)..durationSeconds,
+                enabled = !isBusy
             )
 
         } else {
-            Text("Video is too short for trimming controls.")
+
+            Text(
+                text = "Video is too short for trimming controls."
+            )
         }
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 16.dp)
         )
+
+        // EXPORT QUALITY
 
         Text(
             text = "Export Quality",
@@ -175,7 +645,7 @@ if (durationMs == 0L) {
                 onClick = {
                     selectedQuality = VideoExportQuality.HD_720P
                 },
-                enabled = !isExporting
+                enabled = !isBusy
             ) {
                 Text("720p")
             }
@@ -184,53 +654,71 @@ if (durationMs == 0L) {
                 onClick = {
                     selectedQuality = VideoExportQuality.FULL_HD_1080P
                 },
-                enabled = !isExporting
+                enabled = !isBusy
             ) {
                 Text("1080p")
             }
         }
 
-        Text("Selected: ${selectedQuality.displayName}")
+        Text(
+            text = "Selected: ${selectedQuality.displayName}"
+        )
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 16.dp)
         )
+
+        // COLOR CORRECTION
 
         Text(
             text = "Color Correction",
             style = MaterialTheme.typography.titleMedium
         )
 
-        Text("Brightness: ${"%.2f".format(brightness)}")
+        Text(
+            text = "Brightness: ${"%.2f".format(brightness)}"
+        )
 
         Slider(
             value = brightness,
-            onValueChange = { brightness = it },
+            onValueChange = {
+                brightness = it
+            },
             valueRange = -1f..1f,
-            enabled = !isExporting
+            enabled = !isBusy
         )
 
-        Text("Contrast: ${"%.2f".format(contrast)}")
+        Text(
+            text = "Contrast: ${"%.2f".format(contrast)}"
+        )
 
         Slider(
             value = contrast,
-            onValueChange = { contrast = it },
+            onValueChange = {
+                contrast = it
+            },
             valueRange = -1f..1f,
-            enabled = !isExporting
+            enabled = !isBusy
         )
 
-        Text("Saturation: ${saturation.toInt()}")
+        Text(
+            text = "Saturation: ${saturation.toInt()}"
+        )
 
         Slider(
             value = saturation,
-            onValueChange = { saturation = it },
+            onValueChange = {
+                saturation = it
+            },
             valueRange = -100f..100f,
-            enabled = !isExporting
+            enabled = !isBusy
         )
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 16.dp)
         )
+
+        // BACKGROUND BLUR
 
         Text(
             text = "Background Effect",
@@ -238,7 +726,7 @@ if (durationMs == 0L) {
         )
 
         Row(
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically
         ) {
 
             Checkbox(
@@ -246,7 +734,7 @@ if (durationMs == 0L) {
                 onCheckedChange = {
                     backgroundBlur = it
                 },
-                enabled = !isExporting
+                enabled = !isBusy
             )
 
             Text("Portrait Background Blur")
@@ -256,50 +744,91 @@ if (durationMs == 0L) {
             modifier = Modifier.padding(vertical = 16.dp)
         )
 
+        // BACKGROUND MUSIC
+
+        Text(
+            text = "Background Music",
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        VideoMusicPicker(
+            selectedMusicUri = selectedMusicUri,
+            onMusicSelected = { uri ->
+
+                if (!isBusy) {
+
+                    selectedMusicUri = uri
+
+                    if (uri == null) {
+                        musicVolume = 1f
+                    }
+                }
+            },
+            enabled = !isBusy
+        )
+
+        if (selectedMusicUri != null) {
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Music Volume: ${(musicVolume * 100).toInt()}%"
+            )
+
+            Slider(
+                value = musicVolume,
+                onValueChange = {
+                    musicVolume = it
+                },
+                valueRange = 0f..1f,
+                enabled = !isBusy
+            )
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+
+        // EXPORT
+
         Button(
             onClick = {
 
                 try {
 
+                    if (isBusy) {
+                        return@Button
+                    }
+
                     isExporting = true
 
-                    val effects = mutableListOf<Effect>()
+                    val exportEffects =
+                        mutableListOf<Effect>()
 
-                    effects.addAll(
-                        VideoEffects.createColorEffects(
-                        
-                            brightness = brightness,
-                            contrast = contrast,
-                            saturation = saturation
-                        )
-                    )
+                    exportEffects.addAll(colorEffects)
 
                     if (backgroundBlur) {
-                        effects.add(
+
+                        exportEffects.add(
                             VideoBackgroundEffects
                                 .createPortraitBlurBackground()
                         )
                     }
 
-                    val startMs = (
-                        startSeconds * 1000
-                    ).toLong()
-
-                    val endMs = if (
-                        endSeconds >= durationSeconds - 0.01f
-                    ) {
-                        durationMs
-                    } else {
-                        (endSeconds * 1000).toLong()
-                    }
-
                     val editedItem =
                         VideoEditor.createEditedMediaItem(
+
                             videoUri = Uri.fromFile(videoFile),
+
                             startTimeMs = startMs,
+
                             endTimeMs = endMs,
+
                             quality = selectedQuality,
-                            videoEffects = effects
+
+                            videoEffects = exportEffects
                         )
 
                     val outputFile = File(
@@ -308,21 +837,54 @@ if (durationMs == 0L) {
                     )
 
                     VideoEditor.exportVideo(
+
                         context = context,
+
                         editedMediaItem = editedItem,
+
                         outputFile = outputFile,
+
                         onCompleted = { file ->
 
-                            isExporting = false
+                            coroutineScope.launch {
 
-                            Toast.makeText(
-                                context,
-                                "Video export completed!",
-                                Toast.LENGTH_LONG
-                            ).show()
+                                try {
 
-                            onExportCompleted(file)
+                                    withContext(Dispatchers.IO) {
+
+                                        saveVideoToGallery(
+                                            context,
+                                            file
+                                        )
+                                    }
+
+                                    isExporting = false
+
+                                    Toast.makeText(
+                                        context,
+                                        "Video saved to Gallery: Movies/AutoReel AI",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+
+                                    onExportCompleted(file)
+
+                                } catch (e: CancellationException) {
+
+                                    throw e
+
+                                } catch (e: Exception) {
+
+                                    isExporting = false
+
+                                    Toast.makeText(
+                                        context,
+                                        "Export completed, Gallery save failed: ${e.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
                         },
+
                         onExportError = { error ->
 
                             isExporting = false
@@ -332,7 +894,11 @@ if (durationMs == 0L) {
                                 "Export failed: $error",
                                 Toast.LENGTH_LONG
                             ).show()
-                        }
+                        },
+
+                        backgroundMusicUri = selectedMusicUri,
+
+                        musicVolume = musicVolume
                     )
 
                 } catch (e: Exception) {
@@ -346,12 +912,16 @@ if (durationMs == 0L) {
                     ).show()
                 }
             },
+
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isExporting
+
+            enabled = !isBusy
+
         ) {
+
             Text(
                 if (isExporting) {
-                    "Exporting Video..."
+                    "Exporting / Saving Video..."
                 } else {
                     "Create Reel"
                 }
@@ -366,7 +936,9 @@ if (durationMs == 0L) {
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text("Please wait while your video is exporting.")
+            Text(
+                "Please wait while your video is exporting and saving."
+            )
         }
     }
 }
