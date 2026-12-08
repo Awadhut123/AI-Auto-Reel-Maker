@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.awaitDispose
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -21,8 +21,6 @@ import androidx.compose.ui.unit.dp
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 import java.io.File
@@ -39,36 +37,24 @@ fun HighlightThumbnail(
         videoFile,
         timeMs
     ) {
-        var generatedBitmap: Bitmap? = null
+        value = null
 
         try {
-            val loadedBitmap = withContext(Dispatchers.IO) {
-                extractHighlightThumbnail(
-                    videoFile = videoFile,
-                    timeMs = timeMs
-                )
-            }
-
-            generatedBitmap = loadedBitmap
-            value = loadedBitmap
-
-            awaitDispose {
-                value?.let { thumbnail ->
-                    if (!thumbnail.isRecycled) {
-                        thumbnail.recycle()
-                    }
-                }
+            value = withContext(Dispatchers.IO) {
+                extractThumbnail(videoFile, timeMs)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             value = null
-        } finally {
-            // जर coroutine cancel झाली आणि Bitmap UI पर्यंत
-            // पोहोचला नाही, तर तो इथे release होईल.
-            generatedBitmap?.let { thumbnail ->
-                if (value !== thumbnail && !thumbnail.isRecycled) {
-                    thumbnail.recycle()
+        }
+    }
+
+    DisposableEffect(bitmap) {
+        onDispose {
+            bitmap?.let {
+                if (!it.isRecycled) {
+                    it.recycle()
                 }
             }
         }
@@ -95,78 +81,58 @@ fun HighlightThumbnail(
     }
 }
 
-private suspend fun extractHighlightThumbnail(
+private suspend fun extractThumbnail(
     videoFile: File,
     timeMs: Long
 ): Bitmap? = withContext(Dispatchers.IO) {
-
-    currentCoroutineContext().ensureActive()
 
     if (!videoFile.isFile || videoFile.length() <= 0L) {
         return@withContext null
     }
 
     val retriever = MediaMetadataRetriever()
-
     var frame: Bitmap? = null
     var thumbnail: Bitmap? = null
-    var ownershipTransferred = false
+    var transferred = false
 
     try {
         retriever.setDataSource(videoFile.absolutePath)
 
-        currentCoroutineContext().ensureActive()
-
-        val safeTimeMs = timeMs.coerceAtLeast(0L)
+        val safeTime = timeMs.coerceAtLeast(0L)
             .coerceAtMost(Long.MAX_VALUE / 1000L)
 
         frame = retriever.getFrameAtTime(
-            safeTimeMs * 1000L,
+            safeTime * 1000L,
             MediaMetadataRetriever.OPTION_CLOSEST_SYNC
         )
 
-        currentCoroutineContext().ensureActive()
-
-        val originalFrame = frame ?: return@withContext null
+        val original = frame ?: return@withContext null
 
         val scale = min(
-            320f / originalFrame.width,
-            180f / originalFrame.height
+            320f / original.width,
+            180f / original.height
         )
 
-        val targetWidth = (originalFrame.width * scale)
-            .toInt()
-            .coerceAtLeast(1)
-
-        val targetHeight = (originalFrame.height * scale)
-            .toInt()
-            .coerceAtLeast(1)
-
         thumbnail = Bitmap.createScaledBitmap(
-            originalFrame,
-            targetWidth,
-            targetHeight,
+            original,
+            (original.width * scale).toInt().coerceAtLeast(1),
+            (original.height * scale).toInt().coerceAtLeast(1),
             true
         )
 
-        currentCoroutineContext().ensureActive()
-
-        ownershipTransferred = true
+        transferred = true
         thumbnail
 
     } finally {
-        // मूळ frame release
         frame?.let {
             if (it !== thumbnail && !it.isRecycled) {
                 it.recycle()
             }
         }
 
-        // Cancellation किंवा error झाल्यास तयार झालेला
-        // thumbnail देखील release होईल.
-        if (!ownershipTransferred) {
+        if (!transferred) {
             thumbnail?.let {
-                if (it !== frame && !it.isRecycled) {
+                if (!it.isRecycled) {
                     it.recycle()
                 }
             }
@@ -175,7 +141,6 @@ private suspend fun extractHighlightThumbnail(
         try {
             retriever.release()
         } catch (_: Exception) {
-            // Ignore release errors
         }
     }
 }
