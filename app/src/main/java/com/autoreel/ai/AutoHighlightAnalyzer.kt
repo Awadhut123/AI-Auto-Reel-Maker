@@ -4,7 +4,12 @@ package com.autoreel.ai
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 import java.io.File
+
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sqrt
@@ -20,6 +25,7 @@ object AutoHighlightAnalyzer {
     private const val FRAME_WIDTH = 48
     private const val FRAME_HEIGHT = 27
     private const val MAX_SAMPLES = 120
+
     private const val HIGHLIGHT_DURATION_MS = 5000L
     private const val WINDOW_STEP_MS = 1000L
 
@@ -33,7 +39,7 @@ object AutoHighlightAnalyzer {
         val pixels: IntArray
     )
 
-    fun analyze(
+    suspend fun analyze(
         videoFile: File,
         durationMs: Long,
         maxHighlights: Int = 3
@@ -51,10 +57,13 @@ object AutoHighlightAnalyzer {
             "Maximum highlights must be greater than zero"
         }
 
+        currentCoroutineContext().ensureActive()
+
         val retriever = MediaMetadataRetriever()
         val samples = mutableListOf<FrameSample>()
 
         try {
+
             retriever.setDataSource(videoFile.absolutePath)
 
             val intervalMs = maxOf(
@@ -69,50 +78,65 @@ object AutoHighlightAnalyzer {
 
             while (timeMs < durationMs) {
 
-                val frame = retriever.getFrameAtTime(
-                    timeMs * 1000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST
-                )
+                currentCoroutineContext().ensureActive()
 
-                if (frame != null) {
+                
+val frame = retriever.getFrameAtTime(
+    timeMs * 1000L,
+    MediaMetadataRetriever.OPTION_CLOSEST
+)
 
-                    val smallBitmap = Bitmap.createScaledBitmap(
-                        frame,
-                        FRAME_WIDTH,
-                        FRAME_HEIGHT,
-                        false
-                    )
+if (frame != null) {
 
-                    if (smallBitmap !== frame) {
-                        frame.recycle()
-                    }
+    var smallBitmap: Bitmap? = null
 
-                    try {
-                        val analysis = analyzeFrame(
-                            smallBitmap,
-                            previousPixels
-                        )
+    try {
 
-                        samples.add(
-                            FrameSample(
-                                timeMs = timeMs,
-                                score = analysis.score
-                            )
-                        )
+        currentCoroutineContext().ensureActive()
 
-                        previousPixels = analysis.pixels
+        smallBitmap = Bitmap.createScaledBitmap(
+            frame,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            false
+        )
 
-                    } finally {
-                        smallBitmap.recycle()
-                    }
-                }
+        val analysis = analyzeFrame(
+            smallBitmap,
+            previousPixels
+        )
+
+        samples.add(
+            FrameSample(
+                timeMs = timeMs,
+                score = analysis.score
+            )
+        )
+
+        previousPixels = analysis.pixels
+
+    } finally {
+
+        if (smallBitmap !== frame) {
+            smallBitmap?.recycle()
+        }
+
+        if (!frame.isRecycled) {
+            frame.recycle()
+        }
+    }
+}
+
 
                 timeMs += intervalMs
             }
 
         } finally {
+
             retriever.release()
         }
+
+        currentCoroutineContext().ensureActive()
 
         if (samples.isEmpty()) {
             return emptyList()
@@ -125,9 +149,14 @@ object AutoHighlightAnalyzer {
 
         if (durationMs <= HIGHLIGHT_DURATION_MS) {
 
-            val averageScore = samples
-                .map { it.score }
-                .average()
+            var totalScore = 0.0
+
+            for (sample in samples) {
+                currentCoroutineContext().ensureActive()
+                totalScore += sample.score
+            }
+
+            val averageScore = totalScore / samples.size
 
             return listOf(
                 HighlightClip(
@@ -141,23 +170,34 @@ object AutoHighlightAnalyzer {
         }
 
         val candidates = mutableListOf<HighlightClip>()
+
         var startMs = 0L
 
         while (startMs + clipDurationMs <= durationMs) {
 
+            currentCoroutineContext().ensureActive()
+
             val endMs = startMs + clipDurationMs
 
-            val windowSamples = samples.filter {
-                it.timeMs >= startMs &&
-                    it.timeMs < endMs
+            var totalScore = 0.0
+            var sampleCount = 0
+
+            for (sample in samples) {
+
+                if (
+                    sample.timeMs >= startMs &&
+                    sample.timeMs < endMs
+                ) {
+
+                    totalScore += sample.score
+                    sampleCount++
+                }
             }
 
-            if (windowSamples.isNotEmpty()) {
+            if (sampleCount > 0) {
 
-                val averageScore = windowSamples
-                    .map { it.score }
-                    .average()
-                    .toFloat()
+                val averageScore =
+                    totalScore / sampleCount
 
                 candidates.add(
                     HighlightClip(
@@ -172,6 +212,8 @@ object AutoHighlightAnalyzer {
 
             startMs += WINDOW_STEP_MS
         }
+
+        currentCoroutineContext().ensureActive()
 
         val selected = mutableListOf<HighlightClip>()
 
@@ -192,6 +234,8 @@ object AutoHighlightAnalyzer {
                     selected.add(candidate)
                 }
             }
+
+        currentCoroutineContext().ensureActive()
 
         return selected.sortedBy { it.startMs }
     }
@@ -244,7 +288,10 @@ object AutoHighlightAnalyzer {
             }
 
             totalBrightness += brightness
-            totalBrightnessSquared += brightness * brightness
+
+            totalBrightnessSquared +=
+                brightness * brightness
+
             totalSaturation += saturation
 
             if (previousPixels != null) {
@@ -260,8 +307,11 @@ object AutoHighlightAnalyzer {
 
         val count = pixels.size.toDouble()
 
-        val averageBrightness = totalBrightness / count
-        val averageSaturation = totalSaturation / count
+        val averageBrightness =
+            totalBrightness / count
+
+        val averageSaturation =
+            totalSaturation / count
 
         val variance =
             (totalBrightnessSquared / count) -

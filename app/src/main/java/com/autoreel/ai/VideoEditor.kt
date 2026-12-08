@@ -8,13 +8,12 @@ import android.os.Looper
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
-
-import kotlinx.coroutines.CancellationException
 
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,12 +24,8 @@ object VideoEditor {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var activeTransformer: Transformer? = null
-
     private var exportInProgress = false
 
-    /**
-     * Creates an EditedMediaItem with trimming and effects.
-     */
     fun createEditedMediaItem(
         videoUri: Uri,
         startTimeMs: Long,
@@ -61,21 +56,16 @@ object VideoEditor {
 
         val mediaItem = MediaItem.Builder()
             .setUri(videoUri)
-            .setClippingConfiguration(
-                clippingConfiguration
-            )
+            .setClippingConfiguration(clippingConfiguration)
             .build()
 
         val resolutionEffect =
-            VideoExportSettings.createResolutionEffect(
-                quality
-            )
+            VideoExportSettings.createResolutionEffect(quality)
 
-        val finalEffects =
-            buildList {
-                addAll(videoEffects)
-                add(resolutionEffect)
-            }
+        val finalEffects = buildList {
+            addAll(videoEffects)
+            add(resolutionEffect)
+        }
 
         val effects = Effects(
             emptyList(),
@@ -87,10 +77,6 @@ object VideoEditor {
             .build()
     }
 
-    /**
-     * Exports the edited video.
-     * Only one export is allowed at a time.
-     */
     fun exportVideo(
         context: Context,
         editedMediaItem: EditedMediaItem,
@@ -116,18 +102,21 @@ object VideoEditor {
 
             val callbackDelivered = AtomicBoolean(false)
 
+            fun resetExportState() {
+                exportInProgress = false
+
+                if (activeTransformer === transformer) {
+                    activeTransformer = null
+                }
+            }
+
             fun finishWithError(message: String) {
 
                 if (!callbackDelivered.compareAndSet(false, true)) {
                     return
                 }
 
-                exportInProgress = false
-
-                if (activeTransformer === transformer) {
-                    activeTransformer = null
-                }
-
+                resetExportState()
                 outputFile.delete()
 
                 onExportError(message)
@@ -151,7 +140,7 @@ object VideoEditor {
                     )
                 }
 
-                val finalEditedItem =
+                val composition: Composition? =
                     if (backgroundMusicUri != null) {
 
                         VideoMusicComposition.createComposition(
@@ -164,67 +153,61 @@ object VideoEditor {
                         null
                     }
 
-                val builder =
-                    Transformer.Builder(context.applicationContext)
-
                 val currentTransformer =
-                    builder.addListener(
-                        object : Transformer.Listener {
+                    Transformer.Builder(context.applicationContext)
+                        .addListener(
+                            object : Transformer.Listener {
 
-                            override fun onCompleted(
-                                composition: androidx.media3.transformer.Composition,
-                                exportResult: ExportResult
-                            ) {
-
-                                if (!callbackDelivered.compareAndSet(false, true)) {
-                                    return
-                                }
-
-                                exportInProgress = false
-
-                                if (activeTransformer === transformer) {
-                                    activeTransformer = null
-                                }
-
-                                if (
-                                    !outputFile.exists() ||
-                                    outputFile.length() <= 0L
+                                override fun onCompleted(
+                                    composition: Composition,
+                                    exportResult: ExportResult
                                 ) {
 
-                                    outputFile.delete()
+                                    if (
+                                        !outputFile.isFile ||
+                                        outputFile.length() <= 0L
+                                    ) {
+                                        finishWithError(
+                                            "Export finished but output file is empty."
+                                        )
+                                        return
+                                    }
 
-                                    onExportError(
-                                        "Export finished but output file is empty."
-                                    )
+                                    if (
+                                        !callbackDelivered.compareAndSet(
+                                            false,
+                                            true
+                                        )
+                                    ) {
+                                        return
+                                    }
 
-                                } else {
-
+                                    resetExportState()
                                     onCompleted(outputFile)
                                 }
-                            }
 
-                            override fun onError(
-                                composition: androidx.media3.transformer.Composition,
-                                exportResult: ExportResult,
-                                exportException: ExportException
-                            ) {
+                                override fun onError(
+                                    composition: Composition,
+                                    exportResult: ExportResult,
+                                    exportException: ExportException
+                                ) {
 
-                                finishWithError(
-                                    exportException.message
-                                        ?: "Video export failed."
-                                )
+                                    finishWithError(
+                                        exportException.message
+                                            ?: "Video export failed."
+                                    )
+                                }
                             }
-                        }
-                    )
-                    .build()
+                        )
+                        .build()
 
                 transformer = currentTransformer
                 activeTransformer = currentTransformer
 
-                if (finalEditedItem != null) {
+                if (composition != null) {
 
                     currentTransformer.start(
-                        finalEditedItem,
+                        composition,
                         outputFile.absolutePath
                     )
 

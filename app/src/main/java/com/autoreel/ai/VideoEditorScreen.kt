@@ -130,6 +130,23 @@ fun VideoEditorScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
+    var showPaymentScreen by remember(videoFile) {
+    mutableStateOf(false)
+}
+
+var freeReelsUsed by remember(videoFile) {
+    mutableIntStateOf(
+        ReelCreditManager.getFreeReelsUsed(context)
+    )
+}
+
+var availableCredits by remember(videoFile) {
+    mutableIntStateOf(
+        ReelCreditManager.getCredits(context)
+    )
+}
+    
+
     // VIDEO DURATION
 
     var durationMs by remember(videoFile) {
@@ -152,6 +169,11 @@ fun VideoEditorScreen(
                     METADATA_KEY_DURATION
                 )?.toLongOrNull() ?: 0L
 
+            
+            } catch (e: CancellationException) {
+
+                throw e
+
             } catch (e: Exception) {
 
                 0L
@@ -163,6 +185,7 @@ fun VideoEditorScreen(
                 } catch (_: Exception) {
                 }
             }
+
         }
     }
 
@@ -844,46 +867,7 @@ fun VideoEditorScreen(
 
                         outputFile = outputFile,
 
-                        onCompleted = { file ->
-
-                            coroutineScope.launch {
-
-                                try {
-
-                                    withContext(Dispatchers.IO) {
-
-                                        saveVideoToGallery(
-                                            context,
-                                            file
-                                        )
-                                    }
-
-                                    isExporting = false
-
-                                    Toast.makeText(
-                                        context,
-                                        "Video saved to Gallery: Movies/AutoReel AI",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-
-                                    onExportCompleted(file)
-
-                                } catch (e: CancellationException) {
-
-                                    throw e
-
-                                } catch (e: Exception) {
-
-                                    isExporting = false
-
-                                    Toast.makeText(
-                                        context,
-                                        "Export completed, Gallery save failed: ${e.message}",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        },
+                
 
                         onExportError = { error ->
 
