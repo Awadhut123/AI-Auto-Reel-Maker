@@ -814,6 +814,7 @@ var availableCredits by remember(videoFile) {
             modifier = Modifier.padding(vertical = 16.dp)
         )
 
+        
         // EXPORT
 
         Button(
@@ -827,13 +828,11 @@ var availableCredits by remember(videoFile) {
 
                     isExporting = true
 
-                    val exportEffects =
-                        mutableListOf<Effect>()
+                    val exportEffects = mutableListOf<Effect>()
 
                     exportEffects.addAll(colorEffects)
 
                     if (backgroundBlur) {
-
                         exportEffects.add(
                             VideoBackgroundEffects
                                 .createPortraitBlurBackground()
@@ -842,15 +841,10 @@ var availableCredits by remember(videoFile) {
 
                     val editedItem =
                         VideoEditor.createEditedMediaItem(
-
                             videoUri = Uri.fromFile(videoFile),
-
                             startTimeMs = startMs,
-
                             endTimeMs = endMs,
-
                             quality = selectedQuality,
-
                             videoEffects = exportEffects
                         )
 
@@ -860,14 +854,49 @@ var availableCredits by remember(videoFile) {
                     )
 
                     VideoEditor.exportVideo(
-
                         context = context,
-
                         editedMediaItem = editedItem,
-
                         outputFile = outputFile,
 
-                
+                        onCompleted = { exportedFile ->
+
+                            coroutineScope.launch {
+
+                                try {
+
+                                    withContext(Dispatchers.IO) {
+                                        saveVideoToGallery(
+                                            context,
+                                            exportedFile
+                                        )
+                                    }
+
+                                    Toast.makeText(
+                                        context,
+                                        "Video saved successfully to Gallery!",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+
+                                } catch (e: CancellationException) {
+
+                                    throw e
+
+                                } catch (e: Exception) {
+
+                                    Toast.makeText(
+                                        context,
+                                        "Gallery save failed: ${e.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+
+                                } finally {
+
+                                    isExporting = false
+                                }
+
+                                onExportCompleted(exportedFile)
+                            }
+                        },
 
                         onExportError = { error ->
 
@@ -881,7 +910,6 @@ var availableCredits by remember(videoFile) {
                         },
 
                         backgroundMusicUri = selectedMusicUri,
-
                         musicVolume = musicVolume
                     )
 
@@ -898,7 +926,6 @@ var availableCredits by remember(videoFile) {
             },
 
             modifier = Modifier.fillMaxWidth(),
-
             enabled = !isBusy
 
         ) {
@@ -926,3 +953,6 @@ var availableCredits by remember(videoFile) {
         }
     }
 }
+
+        
+       
