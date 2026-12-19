@@ -1,11 +1,8 @@
 
 package com.autoreel.ai
 
-import android.net.Uri
-
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.audio.ChannelMixingAudioProcessor
-import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -15,68 +12,55 @@ import androidx.media3.transformer.Effects
 @UnstableApi
 object VideoMusicComposition {
 
+    private const val MAX_MUSIC_TRACKS = 4
+
     fun createComposition(
         editedVideoItem: EditedMediaItem,
-        musicUri: Uri,
-        musicVolume: Float = 1f
+        musicTracks: List<VideoMusicTrack>
     ): Composition {
 
-        val safeVolume = musicVolume.coerceIn(0f, 1f)
-
-        // Original video sequence
-        val videoSequence =
-            EditedMediaItemSequence.Builder(
-                listOf(editedVideoItem)
-            ).build()
-
-        // Background music volume processor
-        val volumeProcessor = ChannelMixingAudioProcessor()
-
-        for (channelCount in 1..8) {
-
-            val coefficients = FloatArray(
-                channelCount * channelCount
-            ) { index ->
-
-                if (index / channelCount == index % channelCount) {
-                    safeVolume
-                } else {
-                    0f
-                }
-            }
-
-            val matrix = ChannelMixingMatrix(
-                channelCount,
-                channelCount,
-                coefficients
-            )
-
-            volumeProcessor.putChannelMixingMatrix(matrix)
+        require(musicTracks.size <= MAX_MUSIC_TRACKS) {
+            "Maximum 4 background music tracks are supported"
         }
 
-        val musicEffects = Effects(
-            listOf(volumeProcessor),
-            emptyList()
-        )
+        val sequences =
+            mutableListOf<EditedMediaItemSequence>()
 
-        // Music item
-        val musicItem = EditedMediaItem.Builder(
-            MediaItem.fromUri(musicUri)
-        )
-            .setEffects(musicEffects)
-            .build()
-
-        // Loop music until video ends
-        val musicSequence =
-            EditedMediaItemSequence.Builder(
-                listOf(musicItem)
+        // Main video sequence: retain audio only if
+        // VideoEditor created the item with original audio enabled.
+        sequences.add(
+            EditedMediaItemSequence.withAudioAndVideoFrom(
+                listOf(editedVideoItem)
             )
-                .setIsLooping(true)
+        )
+
+        // Each music track becomes a separate audio-only sequence.
+        musicTracks.forEach { track ->
+
+            val audioEffects = Effects(
+                VideoAudioFormat.createAudioProcessors(
+                    volume = track.volume
+                ),
+                emptyList()
+            )
+
+            val musicItem = EditedMediaItem.Builder(
+                MediaItem.fromUri(track.uri)
+            )
+                .setEffects(audioEffects)
                 .build()
 
-        return Composition.Builder(
-            videoSequence,
-            musicSequence
-        ).build()
+            val musicSequence =
+                EditedMediaItemSequence.withAudioFrom(
+                    listOf(musicItem)
+                )
+                    .buildUpon()
+                    .setIsLooping(true)
+                    .build()
+
+            sequences.add(musicSequence)
+        }
+
+        return Composition.Builder(sequences).build()
     }
 }

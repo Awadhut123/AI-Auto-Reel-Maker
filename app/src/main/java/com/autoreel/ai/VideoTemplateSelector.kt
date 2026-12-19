@@ -1,10 +1,13 @@
-
 package com.autoreel.ai
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -14,55 +17,82 @@ fun VideoTemplateSelector(
     selectedTemplate: VideoTemplate,
     onTemplateSelected: (VideoTemplate) -> Unit
 ) {
+
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
+
         Text(
-            text = "Choose Your Template",
+            text = "Style Presets",
             style = MaterialTheme.typography.titleMedium
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+
             items(VideoTemplate.values()) { template ->
 
-                val selected = selectedTemplate == template
+                val selected =
+                    selectedTemplate == template
 
                 Card(
-                    onClick = {
-                        onTemplateSelected(template)
-                    },
+                    modifier = Modifier
+                        .width(145.dp)
+                        .clickable {
+                            onTemplateSelected(template)
+                        },
+
                     colors = CardDefaults.cardColors(
-                        containerColor = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
+                        containerColor =
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
                     )
                 ) {
+
                     Column(
-                        modifier = Modifier.padding(14.dp)
+                        modifier = Modifier.padding(12.dp)
                     ) {
+
                         Text(
                             text = template.title,
-                            style = MaterialTheme.typography.titleSmall
+                            style = MaterialTheme.typography.titleSmall,
+                            color =
+                                if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                         )
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(
+                            modifier = Modifier.height(5.dp)
+                        )
 
                         Text(
                             text = template.description,
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color =
+                                if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                         )
 
                         if (selected) {
-                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Spacer(
+                                modifier = Modifier.height(5.dp)
+                            )
+
                             Text(
-                                text = "✓ Selected",
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "Selected",
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }

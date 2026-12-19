@@ -2,36 +2,22 @@
 package com.autoreel.ai
 
 import android.net.Uri
-
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import android.view.ViewGroup
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-
+import androidx.media3.common.C
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.Effect
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.compose.ui.unit.dp
-
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -42,140 +28,117 @@ fun VideoPreviewPlayer(
     endTimeMs: Long?,
     videoEffects: List<Effect>
 ) {
-
     val context = LocalContext.current
 
-    val player = remember(videoUri) {
+    val player = remember {
         ExoPlayer.Builder(context).build()
     }
 
-    var currentPositionMs by remember(videoUri) {
-        mutableLongStateOf(0L)
-    }
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPosition by remember { mutableLongStateOf(0L) }
+    var previewDuration by remember { mutableLongStateOf(0L) }
 
-    var durationMs by remember(videoUri) {
-        mutableLongStateOf(1L)
-    }
-
-    var isPlaying by remember(videoUri) {
-        mutableStateOf(false)
-    }
-
-    // LOAD VIDEO AND UPDATE TRIM RANGE
-
-    LaunchedEffect(
-        player,
-        videoUri,
-        startTimeMs,
-        endTimeMs
-    ) {
-
-        player.pause()
-
-        currentPositionMs = 0L
-
-        val clippingConfiguration =
-            MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(startTimeMs.coerceAtLeast(0L))
-                .apply {
-                    if (endTimeMs != null) {
-                        setEndPositionMs(
-                            endTimeMs.coerceAtLeast(startTimeMs + 1L)
-                        )
-                    }
-                }
-                .build()
-
-        val mediaItem = MediaItem.Builder()
-            .setUri(videoUri)
-            .setClippingConfiguration(clippingConfiguration)
-            .build()
-
-        player.setMediaItem(mediaItem)
-
-        player.prepare()
-
-        player.playWhenReady = false
-
-        player.seekTo(0L)
-    }
-
-    // UPDATE VIDEO EFFECTS
-
-    LaunchedEffect(player, videoEffects) {
-
+    // Apply video effects to preview.
+    LaunchedEffect(videoEffects) {
         player.setVideoEffects(videoEffects)
     }
 
-    // UPDATE PREVIEW POSITION
+    // Reload preview whenever trim range or video changes.
+    LaunchedEffect(videoUri, startTimeMs, endTimeMs) {
 
-    LaunchedEffect(player) {
+        player.pause()
 
-        while (true) {
+        val clippingBuilder =
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startTimeMs.coerceAtLeast(0L))
 
-            val actualDuration = player.duration
-
-            if (
-                actualDuration > 0L &&
-                actualDuration != androidx.media3.common.C.TIME_UNSET
-            ) {
-                durationMs = actualDuration
-            }
-
-            currentPositionMs =
-                player.currentPosition.coerceAtLeast(0L)
-
-            isPlaying = player.isPlaying
-
-            delay(250)
+        if (endTimeMs != null && endTimeMs > startTimeMs) {
+            clippingBuilder.setEndPositionMs(endTimeMs)
         }
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(videoUri)
+            .setClippingConfiguration(clippingBuilder.build())
+            .build()
+
+        player.setMediaItem(mediaItem)
+        player.prepare()
+        player.seekTo(0L)
+
+        currentPosition = 0L
+        previewDuration = 0L
+        isPlaying = false
     }
 
-    // RELEASE PLAYER
-
+    // Observe player state.
     DisposableEffect(player) {
 
+        val listener = object : Player.Listener {
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    previewDuration = player.duration
+                        .takeIf { it != C.TIME_UNSET && it > 0 }
+                        ?: 0L
+                }
+            }
+        }
+
+        player.addListener(listener)
+
         onDispose {
+            player.removeListener(listener)
             player.release()
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    // Update timeline while playing.
+    LaunchedEffect(player) {
+        while (true) {
+            currentPosition = player.currentPosition.coerceAtLeast(0L)
 
-        // VIDEO VIEW
+            if (player.duration > 0L &&
+                player.duration != C.TIME_UNSET
+            ) {
+                previewDuration = player.duration
+            }
+
+            delay(250L)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth()
+    ) {
 
         AndroidView(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(9f / 16f),
 
-            factory = { viewContext ->
-
-                PlayerView(viewContext).apply {
-
-                    this.player = player
-
+            factory = {
+                PlayerView(it).apply {
+                    player = this@VideoPreviewPlayer.player
                     useController = false
-
-                    resizeMode =
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-
-                    setShowBuffering(
-                        PlayerView.SHOW_BUFFERING_WHEN_PLAYING
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
             },
 
-            update = { view ->
-
-                view.player = player
+            update = {
+                it.player = player
+                it.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
         )
 
-        // PLAYBACK STATUS
+        Spacer(modifier = Modifier.height(8.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -183,49 +146,59 @@ fun VideoPreviewPlayer(
         ) {
 
             Text(
-                if (isPlaying) "Playing" else "Paused"
+                text = formatPreviewTime(currentPosition)
             )
+
+            Text(
+                text = formatPreviewTime(previewDuration)
+            )
+        }
+
+        Slider(
+            value = if (previewDuration > 0L) {
+                currentPosition.coerceIn(0L, previewDuration).toFloat()
+            } else {
+                0f
+            },
+
+            onValueChange = { value ->
+                currentPosition = value.toLong()
+                player.seekTo(value.toLong())
+            },
+
+            valueRange = 0f..(previewDuration.coerceAtLeast(1L).toFloat()),
+            enabled = previewDuration > 0L
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center
+        ) {
 
             Button(
                 onClick = {
-
                     if (player.isPlaying) {
                         player.pause()
                     } else {
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0L)
+                        }
                         player.play()
                     }
                 }
             ) {
-
                 Text(
-                    if (isPlaying) "Pause" else "Play"
+                    text = if (isPlaying) "Pause" else "Play"
                 )
             }
         }
-
-        // PREVIEW TIMELINE
-
-        val safeDuration = durationMs.coerceAtLeast(1L)
-
-        Slider(
-            value = currentPositionMs
-                .coerceIn(0L, safeDuration)
-                .toFloat(),
-
-            onValueChange = { newPosition ->
-
-                currentPositionMs = newPosition.toLong()
-
-                player.seekTo(
-                    newPosition.toLong()
-                )
-            },
-
-            valueRange = 0f..safeDuration.toFloat()
-        )
-
-        Text(
-            text = "Preview: ${currentPositionMs / 1000L}s / ${safeDuration / 1000L}s"
-        )
     }
+}
+
+private fun formatPreviewTime(timeMs: Long): String {
+    val totalSeconds = (timeMs.coerceAtLeast(0L) / 1000L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+
+    return "%02d:%02d".format(minutes, seconds)
 }

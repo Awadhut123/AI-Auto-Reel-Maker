@@ -1,8 +1,7 @@
-
 package com.autoreel.ai
 
-import android.net.Uri
 import android.content.Intent
+import android.net.Uri
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,75 +10,139 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 
 @Composable
 fun VideoMusicPicker(
-    selectedMusicUri: Uri?,
-    onMusicSelected: (Uri?) -> Unit,
+    musicTracks: List<VideoMusicTrack>,
+    onTracksChanged: (List<VideoMusicTrack>) -> Unit,
     enabled: Boolean = true
 ) {
 
     val context = LocalContext.current
 
-    val musicPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val musicPicker =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
 
-        if (uri != null) {
+            if (uris.isEmpty()) return@rememberLauncherForActivityResult
 
-            try {
+            val updatedTracks =
+                musicTracks.toMutableList()
 
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+            uris.forEach { uri ->
+
+                if (updatedTracks.size >= 4) {
+                    return@forEach
+                }
+
+                if (updatedTracks.any { it.uri == uri }) {
+                    return@forEach
+                }
+
+                try {
+                    context.contentResolver
+                        .takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                } catch (_: Exception) {
+                }
+
+                val name =
+                    uri.lastPathSegment
+                        ?.substringAfterLast('/')
+                        ?.substringAfterLast(':')
+                        ?: "Background Music"
+
+                updatedTracks.add(
+                    VideoMusicTrack(
+                        uri = uri,
+                        displayName = name
+                    )
                 )
-
-            } catch (_: Exception) {
-                // Current temporary permission may still be available.
             }
 
-            onMusicSelected(uri)
+            onTracksChanged(updatedTracks)
         }
-    }
 
     Column(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
 
         Button(
             onClick = {
                 musicPicker.launch(arrayOf("audio/*"))
             },
-            enabled = enabled,
+            enabled = enabled &&
+                musicTracks.size < 4,
             modifier = Modifier.fillMaxWidth()
         ) {
-
-            Text(
-                if (selectedMusicUri == null) {
-                    "🎵 Choose Background Music"
-                } else {
-                    "🎵 Change Background Music"
-                }
-            )
+            Text("Add Background Music")
         }
 
-        if (selectedMusicUri != null) {
+        Text(
+            text = "${musicTracks.size}/4 music tracks selected",
+            style = MaterialTheme.typography.bodySmall
+        )
 
-            Spacer(
-                modifier = Modifier.height(8.dp)
-            )
+        musicTracks.forEach { track ->
 
-            OutlinedButton(
-                onClick = {
-                    onMusicSelected(null)
-                },
-                enabled = enabled,
+            Card(
                 modifier = Modifier.fillMaxWidth()
             ) {
 
-                Text("Remove Background Music")
+                Column(
+                    modifier = Modifier.padding(12.dp)
+                ) {
+
+                    Text(
+                        text = track.displayName,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Text(
+                        text = "Volume: ${(track.volume * 100).toInt()}%"
+                    )
+
+                    Slider(
+                        value = track.volume,
+                        onValueChange = { newVolume ->
+
+                            onTracksChanged(
+                                musicTracks.map {
+                                    if (it.id == track.id) {
+                                        it.copy(
+                                            volume = newVolume
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                            )
+                        },
+                        valueRange = 0f..1f,
+                        enabled = enabled
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+
+                            onTracksChanged(
+                                musicTracks.filterNot {
+                                    it.id == track.id
+                                }
+                            )
+                        },
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Remove Track")
+                    }
+                }
             }
         }
     }

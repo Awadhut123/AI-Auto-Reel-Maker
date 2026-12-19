@@ -4,6 +4,7 @@ package com.autoreel.ai
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
+import android.os.Build
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,7 +25,7 @@ object AutoHighlightAnalyzer {
 
     private const val FRAME_WIDTH = 48
     private const val FRAME_HEIGHT = 27
-    private const val MAX_SAMPLES = 120
+    private const val MAX_SAMPLES = 60
 
     private const val HIGHLIGHT_DURATION_MS = 5000L
     private const val WINDOW_STEP_MS = 1000L
@@ -63,7 +64,6 @@ object AutoHighlightAnalyzer {
         val samples = mutableListOf<FrameSample>()
 
         try {
-
             retriever.setDataSource(videoFile.absolutePath)
 
             val intervalMs = maxOf(
@@ -80,59 +80,89 @@ object AutoHighlightAnalyzer {
 
                 currentCoroutineContext().ensureActive()
 
-                
-val frame = retriever.getFrameAtTime(
-    timeMs * 1000L,
-    MediaMetadataRetriever.OPTION_CLOSEST
-)
+                val frame = try {
 
-if (frame != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
 
-    var smallBitmap: Bitmap? = null
+                        retriever.getScaledFrameAtTime(
+                            timeMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            FRAME_WIDTH,
+                            FRAME_HEIGHT
+                        )
 
-    try {
+                    } else {
 
-        currentCoroutineContext().ensureActive()
+                        retriever.getFrameAtTime(
+                            timeMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        )
+                    }
 
-        smallBitmap = Bitmap.createScaledBitmap(
-            frame,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
-            false
-        )
+                } catch (_: OutOfMemoryError) {
+                    break
+                }
 
-        val analysis = analyzeFrame(
-            smallBitmap,
-            previousPixels
-        )
+                if (frame != null) {
 
-        samples.add(
-            FrameSample(
-                timeMs = timeMs,
-                score = analysis.score
-            )
-        )
+                    var smallBitmap: Bitmap? = null
 
-        previousPixels = analysis.pixels
+                    try {
 
-    } finally {
+                        currentCoroutineContext().ensureActive()
 
-        if (smallBitmap !== frame) {
-            smallBitmap?.recycle()
-        }
+                        smallBitmap = if (
+                            frame.width == FRAME_WIDTH &&
+                            frame.height == FRAME_HEIGHT
+                        ) {
+                            frame
+                        } else {
+                            Bitmap.createScaledBitmap(
+                                frame,
+                                FRAME_WIDTH,
+                                FRAME_HEIGHT,
+                                false
+                            )
+                        }
 
-        if (!frame.isRecycled) {
-            frame.recycle()
-        }
-    }
-}
+                        val analysis = analyzeFrame(
+                            smallBitmap,
+                            previousPixels
+                        )
 
+                        samples.add(
+                            FrameSample(
+                                timeMs = timeMs,
+                                score = analysis.score
+                            )
+                        )
+
+                        previousPixels = analysis.pixels
+
+                    } catch (_: OutOfMemoryError) {
+
+                        break
+
+                    } finally {
+
+                        if (
+                            smallBitmap != null &&
+                            smallBitmap !== frame &&
+                            !smallBitmap.isRecycled
+                        ) {
+                            smallBitmap.recycle()
+                        }
+
+                        if (!frame.isRecycled) {
+                            frame.recycle()
+                        }
+                    }
+                }
 
                 timeMs += intervalMs
             }
 
         } finally {
-
             retriever.release()
         }
 
@@ -188,7 +218,6 @@ if (frame != null) {
                     sample.timeMs >= startMs &&
                     sample.timeMs < endMs
                 ) {
-
                     totalScore += sample.score
                     sampleCount++
                 }
@@ -196,8 +225,7 @@ if (frame != null) {
 
             if (sampleCount > 0) {
 
-                val averageScore =
-                    totalScore / sampleCount
+                val averageScore = totalScore / sampleCount
 
                 candidates.add(
                     HighlightClip(
@@ -220,6 +248,8 @@ if (frame != null) {
         candidates
             .sortedByDescending { it.score }
             .forEach { candidate ->
+
+                currentCoroutineContext().ensureActive()
 
                 val overlaps = selected.any { existing ->
 

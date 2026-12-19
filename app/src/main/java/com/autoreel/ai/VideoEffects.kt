@@ -1,4 +1,3 @@
-
 package com.autoreel.ai
 
 import androidx.media3.common.Effect
@@ -21,33 +20,51 @@ object VideoEffects {
     fun createColorEffects(
         brightness: Float = 0f,
         contrast: Float = 0f,
-        saturation: Float = 0f
+        saturation: Float = 0f,
+        hue: Float = 0f,
+        lightness: Float = 0f
     ): List<Effect> {
 
         val effects = mutableListOf<Effect>()
 
-        if (brightness != 0f) {
+        val safeBrightness =
+            brightness.coerceIn(-1f, 1f)
+
+        val safeContrast =
+            contrast.coerceIn(-1f, 1f)
+
+        val safeSaturation =
+            saturation.coerceIn(-100f, 100f)
+
+        val safeHue =
+            hue.coerceIn(-180f, 180f)
+
+        val safeLightness =
+            lightness.coerceIn(-100f, 100f)
+
+        if (safeBrightness != 0f) {
             effects.add(
-                Brightness(
-                    brightness.coerceIn(-1f, 1f)
-                )
+                Brightness(safeBrightness)
             )
         }
 
-        if (contrast != 0f) {
+        if (safeContrast != 0f) {
             effects.add(
-                Contrast(
-                    contrast.coerceIn(-1f, 1f)
-                )
+                Contrast(safeContrast)
             )
         }
 
-        if (saturation != 0f) {
+        if (
+            safeSaturation != 0f ||
+            safeHue != 0f ||
+            safeLightness != 0f
+        ) {
+
             effects.add(
                 HslAdjustment.Builder()
-                    .adjustSaturation(
-                        saturation.coerceIn(-100f, 100f)
-                    )
+                    .adjustHue(safeHue)
+                    .adjustSaturation(safeSaturation)
+                    .adjustLightness(safeLightness)
                     .build()
             )
         }
@@ -59,23 +76,26 @@ object VideoEffects {
         verticalReel: Boolean = true,
         brightness: Float = 0f,
         contrast: Float = 0f,
-        saturation: Float = 0f
+        saturation: Float = 0f,
+        hue: Float = 0f,
+        lightness: Float = 0f
     ): List<Effect> {
 
-        val effects = mutableListOf<Effect>()
+        return buildList {
 
-        if (verticalReel) {
-            effects.add(createVerticalReelEffect())
-        }
+            if (verticalReel) {
+                add(createVerticalReelEffect())
+            }
 
-        effects.addAll(
-            createColorEffects(
-                brightness,
-                contrast,
-                saturation
+            addAll(
+                createColorEffects(
+                    brightness = brightness,
+                    contrast = contrast,
+                    saturation = saturation,
+                    hue = hue,
+                    lightness = lightness
+                )
             )
-        )
-
-        return effects
+        }
     }
 }
